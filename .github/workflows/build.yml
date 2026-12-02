@@ -1,0 +1,121 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Patch Android project (notifications)
+        run: python3 tools/patch_android.py
+
+      - name: Patch Android project (widgets)
+        run: python3 tools/patch_android_widgets.py
+
+      - name: Patch Android project (focus mode)
+        run: python3 tools/patch_android_focus.py
+
+      - name: Patch Android project (release signing)
+        run: python3 tools/patch_android_signing.py
+
+      - name: Apply branding (icon, name, developer)
+        run: python3 tools/apply_branding.py
+
+      - name: Prepare release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          # Pull requests have no secrets; everything else must be signed.
+          ALLOW_DEBUG_SIGNING: ${{ github.event_name == 'pull_request' }}
+        run: python3 tools/prepare_android_signing.py
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate code (Drift)
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+     
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+     
+      - name: Build release APK
+        # The build number must grow with every build so a new APK is accepted as an update.
+        run: flutter build apk --release --build-number=${{ github.run_number }}
+
+      - name: Verify APK signature
+        run: bash tools/verify_apk_signature.sh
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: focus-android-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  windows:
+    runs-on: windows-latest
+    env:
+      CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Apply branding (icon, name, developer)
+        run: python tools/apply_branding.py
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate code (Drift)
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test
+        run: flutter test
+
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: focus-windows
+          path: build/windows/x64/runner/Release/
